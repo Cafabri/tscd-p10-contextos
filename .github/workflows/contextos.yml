@@ -241,7 +241,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - env:
-          RESULTADO: ${{ jobs.reutilizable.outputs.resultado }}
+          RESULTADO: ${{ needs.reutilizable.outputs.resultado }}   # jobs. solo existe dentro del reutilizable
         run: echo "Resultado = $RESULTADO"
 
   # ----------------------------------------------------------------- needs + inputs (R1, R2)
