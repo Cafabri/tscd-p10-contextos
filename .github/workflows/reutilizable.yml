@@ -1,0 +1,25 @@
+# Flujo reutilizable: recibe un input y devuelve un output (contextos inputs y jobs)
+name: Reutilizable
+
+on:
+  workflow_call:
+    inputs:
+      mensaje:
+        required: true
+        type: string
+    outputs:
+      resultado:
+        description: "Mensaje procesado por el flujo reutilizable"
+        # el contexto jobs solo existe aquí, dentro del flujo reutilizable
+        value: ${{ jobs.generar.outputs.resultado }}
+
+jobs:
+  generar:
+    runs-on: ubuntu-latest
+    outputs:
+      resultado: ${{ steps.salida.outputs.resultado }}
+    steps:
+      - id: salida
+        env:
+          MENSAJE: ${{ inputs.mensaje }}
+        run: echo "resultado=${MENSAJE^^} (procesado en $RUNNER_OS)" >> "$GITHUB_OUTPUT"

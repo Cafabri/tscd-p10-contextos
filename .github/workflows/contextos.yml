@@ -1,0 +1,281 @@
+# P10 - GitHub Actions: variables de contexto
+# Regla que sigo en todo el fichero: los valores que vienen de fuera (inputs, evento, ramas)
+# nunca se meten con ${{ }} dentro de un run:, se pasan por env: para evitar inyección de comandos.
+name: Contextos
+run-name: "Contextos · ${{ github.event_name }}${{ inputs.entorno && format(' · {0}', inputs.entorno) || '' }}"
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:                       # R1: ejecución manual con inputs
+    inputs:
+      entorno:
+        description: "Entorno de despliegue"
+        type: choice
+        options: [desarrollo, produccion]
+        default: desarrollo
+      saludo:
+        description: "Nombre para el saludo"
+        type: string
+        default: "Invitado"
+      matriz_completa:
+        description: "Probar también en macOS"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read                           # GITHUB_TOKEN con lo mínimo
+
+env:                                       # env a nivel de workflow
+  PRACTICA: "P10"
+  GREETING: "Hola, mundo"
+  NIVEL: "workflow"
+
+jobs:
+  # ----------------------------------------------------------------- github, env, vars, runner, job, steps
+  contexto:
+    name: github, env, vars, runner, job, steps
+    runs-on: ubuntu-latest
+    env:
+      NIVEL: "job"                         # sobrescribe al del workflow
+    outputs:
+      rama: ${{ steps.datos.outputs.rama }}
+      corto: ${{ steps.datos.outputs.sha_corto }}
+    steps:
+      - name: github
+        env:
+          ACTOR: ${{ github.actor }}
+          REF: ${{ github.ref }}
+        run: |
+          echo "github.repository  = ${{ github.repository }}"
+          echo "github.event_name  = ${{ github.event_name }}"
+          echo "github.actor       = $ACTOR"
+          echo "github.ref         = $REF"
+          echo "github.sha         = ${{ github.sha }}"
+          echo "github.workflow    = ${{ github.workflow }}"
+          echo "github.run_id      = ${{ github.run_id }}"
+          echo "github.run_number  = ${{ github.run_number }} (intento ${{ github.run_attempt }})"
+
+      - name: env (workflow, job y paso)
+        env:
+          NIVEL: "paso"                    # el más cercano gana
+          CUSTOM_PATH: "/mi/directorio"
+        run: |
+          echo "env.PRACTICA = ${{ env.PRACTICA }}   (definida en el workflow)"
+          echo "env.GREETING = ${{ env.GREETING }}"
+          echo "env.NIVEL    = ${{ env.NIVEL }}       (workflow < job < paso)"
+          echo "\$CUSTOM_PATH = $CUSTOM_PATH  (misma variable leída desde bash)"
+
+      - name: env (de nuevo en otro paso)
+        run: echo "env.NIVEL = ${{ env.NIVEL }} -> el valor del paso anterior ya no existe"
+
+      - name: vars
+        run: |
+          echo "vars.MENSAJE_GLOBAL = ${{ vars.MENSAJE_GLOBAL }}"
+          echo "vars.API_ENDPOINT   = ${{ vars.API_ENDPOINT }}   (variable del repositorio)"
+          echo "vars.NO_EXISTE      = '${{ vars.NO_EXISTE }}' -> con valor por defecto: ${{ vars.NO_EXISTE || 'por-defecto' }}"
+
+      - name: runner
+        run: |
+          echo "runner.os          = ${{ runner.os }}"
+          echo "runner.arch        = ${{ runner.arch }}"
+          echo "runner.environment = ${{ runner.environment }}"
+          echo "runner.temp        = ${{ runner.temp }}"
+          echo "runner.tool_cache  = ${{ runner.tool_cache }}"
+          echo "Este archivo es temporal" > "${{ runner.temp }}/archivo.txt"
+          echo "contenido de runner.temp/archivo.txt: $(cat "${{ runner.temp }}/archivo.txt")"
+
+      - name: job
+        env:
+          JOB: ${{ toJSON(job) }}
+        run: |
+          echo "toJSON(job) = $JOB"
+          echo "job.status  = ${{ job.status }}"
+          echo "job.name    = '${{ job.name }}'   (no existe; el nombre está en github.job = ${{ github.job }})"
+
+      - id: datos
+        name: steps (escribir outputs con GITHUB_OUTPUT)
+        env:
+          RAMA: ${{ github.head_ref || github.ref_name }}
+        run: |
+          echo "rama=$RAMA" >> "$GITHUB_OUTPUT"
+          echo "sha_corto=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - id: antiguo
+        name: steps (::set-output, como en el enunciado)
+        run: echo "::set-output name=valor::hola"
+
+      - id: falla
+        name: steps (paso que falla con continue-on-error)
+        continue-on-error: true
+        run: exit 1
+
+      - name: steps (leer outputs, outcome y conclusion)
+        env:
+          RAMA: ${{ steps.datos.outputs.rama }}
+          ANTIGUO: ${{ steps.antiguo.outputs.valor }}
+        run: |
+          echo "steps.datos.outputs.rama      = $RAMA"
+          echo "steps.datos.outputs.sha_corto = ${{ steps.datos.outputs.sha_corto }}"
+          echo "steps.antiguo.outputs.valor   = '$ANTIGUO'"
+          echo "steps.falla.outcome           = ${{ steps.falla.outcome }}"
+          echo "steps.falla.conclusion        = ${{ steps.falla.conclusion }}"
+
+      - name: "if: conclusion == 'failure' (ejemplo del enunciado)"
+        if: steps.falla.conclusion == 'failure'
+        run: echo "Este paso nunca se ejecuta"
+
+      - name: "if: outcome == 'failure'"
+        if: steps.falla.outcome == 'failure'
+        run: echo "El paso 'falla' falló (outcome), aunque su conclusion es success por continue-on-error"
+
+  # ----------------------------------------------------------------- strategy y matrix (R2)
+  matriz:
+    name: matrix ${{ matrix.os }} · py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental == true }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        os: ${{ fromJSON(inputs.matriz_completa && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        python: ["3.12", "3.13"]
+        exclude:
+          - os: windows-latest
+            python: "3.12"
+        include:
+          - os: ubuntu-latest
+            python: "3.14"
+            experimental: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: matrix y strategy
+        run: |
+          echo "matrix.os = ${{ matrix.os }} | matrix.python = ${{ matrix.python }} | experimental = ${{ matrix.experimental || false }}"
+          echo "strategy  = job-index ${{ strategy.job-index }} de ${{ strategy.job-total }}, fail-fast=${{ strategy.fail-fast }}, max-parallel=${{ strategy.max-parallel }}"
+          echo "strategy.os = '${{ strategy.os }}' (no existe: el SO está en matrix.os)"
+          echo "$(python --version) en ${{ runner.os }}/${{ runner.arch }}"
+
+      - name: "R2: solo en Linux (runner.os)"
+        if: runner.os == 'Linux'
+        run: echo "Linux -> $(uname -sr)"
+
+      - name: "R2: solo en Windows (runner.os)"
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Write-Output "Windows -> $([System.Environment]::OSVersion.VersionString)"
+
+      - name: "R2: solo en macOS (runner.os)"
+        if: runner.os == 'macOS'
+        run: echo "macOS -> $(sw_vers -productVersion)"
+
+      - name: "R2: solo la combinación experimental (matrix)"
+        if: matrix.experimental
+        run: echo "Python ${{ matrix.python }} es experimental; si falla no rompe el workflow"
+
+  # ----------------------------------------------------------------- secrets y diagnóstico seguro (R3)
+  secretos:
+    name: secrets y diagnóstico seguro (R3)
+    runs-on: ubuntu-latest
+    env:
+      # secrets no se puede usar directamente en un if:, se pasa por env
+      HAY_TOKEN: ${{ secrets.DEMO_TOKEN != '' }}
+    steps:
+      - name: Usar un secreto sin imprimirlo
+        if: env.HAY_TOKEN == 'true'
+        env:
+          DEMO_TOKEN: ${{ secrets.DEMO_TOKEN }}
+        run: |
+          echo "DEMO_TOKEN está definido (${#DEMO_TOKEN} caracteres)"
+          echo "Si se imprime tal cual, GitHub lo enmascara: $DEMO_TOKEN"
+          echo "Pero si se transforma ya no lo reconoce (secreto de prueba, nunca con uno real):"
+          echo "$DEMO_TOKEN" | rev
+
+      - name: Sin el secreto (p. ej. PR desde un fork)
+        if: env.HAY_TOKEN != 'true'
+        run: echo "DEMO_TOKEN no está disponible en este evento; sigo sin él"
+
+      - name: GITHUB_TOKEN con permisos mínimos
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY" --jq '"GITHUB_TOKEN puede leer el repo (privado: \(.private))"'
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY" -f description=x >/dev/null 2>&1 \
+            && echo "GITHUB_TOKEN puede escribir (mal)" || echo "GITHUB_TOKEN NO puede modificar el repo (permissions: contents: read)"
+
+      - name: Qué hay en github.event (sin imprimirlo)
+        run: |
+          echo "Claves del evento: $(jq -r 'keys | join(", ")' "$GITHUB_EVENT_PATH")"
+          echo "Cadenas con @ (correos) en el evento: $(jq '[.. | strings | select(test("@"))] | length' "$GITHUB_EVENT_PATH")"
+          echo "Variables del runner con TOKEN/SECRET/KEY en el nombre: $(env | cut -d= -f1 | grep -E 'TOKEN|SECRET|KEY' | sort | xargs)"
+
+      - name: "R3: diagnóstico seguro (lista blanca)"
+        env:
+          EVENTO: ${{ github.event_name }}
+          REF: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          EJECUCION: ${{ github.run_number }}.${{ github.run_attempt }}
+          RUNNER: ${{ runner.os }}/${{ runner.arch }}
+          ENTORNO: ${{ inputs.entorno || '-' }}
+          PR: ${{ github.event.pull_request.number || '-' }}
+        run: |
+          printf '%-10s %s\n' evento "$EVENTO" ref "$REF" sha "${SHA::7}" ejecucion "$EJECUCION" \
+                              runner "$RUNNER" entorno "$ENTORNO" pr "$PR"
+
+  # ----------------------------------------------------------------- jobs (flujo reutilizable)
+  reutilizable:
+    uses: ./.github/workflows/reutilizable.yml
+    with:
+      mensaje: "hola desde ${{ github.workflow }}"
+
+  mostrar:
+    name: salida del flujo reutilizable
+    needs: reutilizable
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTADO: ${{ jobs.reutilizable.outputs.resultado }}
+        run: echo "Resultado = $RESULTADO"
+
+  # ----------------------------------------------------------------- needs + inputs (R1, R2)
+  desplegar:
+    name: needs + inputs (R1)
+    needs: [contexto, matriz, secretos]
+    # R2: según el evento. En un pull_request no se despliega.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.entorno || 'desarrollo' }}
+    steps:
+      - name: needs
+        env:
+          RAMA: ${{ needs.contexto.outputs.rama }}
+          SHA: ${{ needs.contexto.outputs.corto }}
+        run: |
+          echo "needs.contexto.outputs.rama  = $RAMA"
+          echo "needs.contexto.outputs.corto = $SHA"
+          echo "needs.matriz.result          = ${{ needs.matriz.result }}"
+          echo "needs.secretos.result        = ${{ needs.secretos.result }}"
+
+      - name: inputs
+        env:
+          ENTORNO: ${{ inputs.entorno || 'desarrollo' }}
+          SALUDO: ${{ inputs.saludo || 'Invitado' }}
+          API: ${{ vars.API_ENDPOINT }}
+        run: |
+          echo "Hola, $SALUDO"
+          echo "Despliegue simulado en '$ENTORNO' contra $API (vars del entorno)"
+
+      - name: "R1: solo en producción"
+        if: inputs.entorno == 'produccion'
+        run: echo "Producción -> compruebo que el commit está en main antes de desplegar"
+
+      - name: "R1: solo en desarrollo"
+        if: inputs.entorno != 'produccion'
+        run: echo "Desarrollo -> despliegue rápido sin comprobaciones extra"
